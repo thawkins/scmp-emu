@@ -22,6 +22,7 @@
 //! | `0xF003` | VDU keyboard: reads the next byte, or 0 when none is waiting |
 //! | `0xF004` | VDU cursor column (read/write) |
 //! | `0xF005` | VDU cursor row (read/write) |
+//! | `0xF006` | VDU break: the host sets it to stop the running program; reading clears it |
 //! | `0xF010` | program store command (1 save, 2 load, 3 end) |
 //! | `0xF011` | program store data |
 //! | `0xF012` | program store status |
@@ -57,6 +58,11 @@ pub const VDU_KEYBOARD: u16 = 0xF003;
 pub const VDU_CURSOR_COLUMN: u16 = 0xF004;
 /// VDU cursor row register.
 pub const VDU_CURSOR_ROW: u16 = 0xF005;
+/// VDU break register: the host sets it to stop a running program, and reading
+/// it clears it. A ROM polls it in its interpreter loop; the built-in BASIC
+/// checks it once per statement and while waiting at the keyboard, so pressing
+/// Escape stops a loop that would otherwise never look at the keyboard again.
+pub const VDU_BREAK: u16 = 0xF006;
 /// Program store command register.
 pub const TAPE_COMMAND: u16 = 0xF010;
 /// Program store data register.
@@ -88,6 +94,7 @@ pub struct MachineBus {
     serial: SerialLine,
     sio_received: VecDeque<u8>,
     io_scratch: [u8; 256],
+    break_requested: bool,
     cycles: u64,
 }
 
@@ -109,8 +116,20 @@ impl MachineBus {
             serial: SerialLine::new(),
             sio_received: VecDeque::new(),
             io_scratch: [0; 256],
+            break_requested: false,
             cycles: 0,
         }
+    }
+
+    /// Ask the ROM to stop the program it is running: the break register reads
+    /// as one until the ROM polls it.
+    pub fn request_break(&mut self) {
+        self.break_requested = true;
+    }
+
+    /// Drop a break request that has not been taken yet.
+    pub fn clear_break(&mut self) {
+        self.break_requested = false;
     }
 
     /// The terminal the VDU registers and the serial line write to.
@@ -189,6 +208,7 @@ impl MachineBus {
                 }
             }
             VDU_KEYBOARD => self.keyboard.pop().unwrap_or(0),
+            VDU_BREAK => u8::from(std::mem::take(&mut self.break_requested)),
             VDU_CURSOR_COLUMN => self.screen.cursor_x() as u8,
             VDU_CURSOR_ROW => self.screen.cursor_y() as u8,
             TAPE_DATA => self.tape.read_data(),
@@ -302,7 +322,15 @@ impl Machine {
     /// the screen.
     pub fn reset(&mut self) {
         self.cpu.reset();
+        self.bus.clear_break();
         self.instructions = 0;
+    }
+
+    /// Ask the ROM in the socket to stop the program it is running. The request
+    /// is taken on the ROM's next poll of the break register, and is dropped by
+    /// a reset.
+    pub fn request_break(&mut self) {
+        self.bus.request_break();
     }
 
     /// The processor registers.
@@ -494,6 +522,23 @@ mod tests {
         assert_ne!(machine.bus.read(VDU_STATUS) & VDU_STATUS_KEY_READY, 0);
         assert_eq!(machine.bus.read(VDU_KEYBOARD), b'K');
         assert_eq!(machine.bus.read(VDU_STATUS) & VDU_STATUS_KEY_READY, 0);
+    }
+
+    #[test]
+    fn the_break_register_reads_once_and_clears() {
+        let mut machine = machine_with(&[0x08], 4_096);
+        assert_eq!(machine.bus.read(VDU_BREAK), 0);
+        machine.request_break();
+        assert_eq!(machine.bus.read(VDU_BREAK), 1, "the ROM sees the request");
+        assert_eq!(machine.bus.read(VDU_BREAK), 0, "reading it takes the request");
+    }
+
+    #[test]
+    fn a_reset_drops_a_break_request_that_was_never_taken() {
+        let mut machine = machine_with(&[0x08], 4_096);
+        machine.request_break();
+        machine.reset();
+        assert_eq!(machine.bus.read(VDU_BREAK), 0);
     }
 
     #[test]

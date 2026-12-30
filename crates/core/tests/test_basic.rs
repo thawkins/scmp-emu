@@ -160,6 +160,27 @@ fn test_basic_reports_a_syntax_error_instead_of_hanging() {
 }
 
 #[test]
+fn test_basic_stops_a_runaway_program_when_the_host_asks() {
+    let mut harness = Harness::new();
+    harness.line("10 GOTO 10");
+    harness.line("RUN");
+    harness.machine.request_break();
+    harness.machine.run_for(8_000_000, 2_000_000);
+    assert!(harness.screen().contains("BREAK"), "the break should be reported, saw:\n{}", harness.screen());
+    assert!(harness.line("PRINT 5").contains('5'), "the interpreter answers again after a break");
+}
+
+#[test]
+fn test_basic_stops_waiting_for_input_when_the_host_asks() {
+    let mut harness = Harness::new();
+    harness.run(&["10 INPUT A", "20 END"]);
+    harness.machine.request_break();
+    harness.machine.run_for(8_000_000, 2_000_000);
+    assert!(harness.screen().contains("BREAK"), "a break ends the INPUT prompt, saw:\n{}", harness.screen());
+    assert!(harness.line("PRINT 5").contains('5'), "the interpreter answers again after a break");
+}
+
+#[test]
 fn test_basic_new_empties_the_program() {
     let mut harness = Harness::new();
     harness.line("10 PRINT 1");

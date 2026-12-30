@@ -51,7 +51,10 @@ parentheses, unary minus and the comparisons `= <> < > <= >=`; line numbers
 
 Errors are reported as `?SNTX` (syntax), `?NOGO` (no such line), `?DIV0`
 (division by zero), `?NEXT` (`NEXT` without `FOR`), `?RTRN` (`RETURN` without
-`GOSUB`) and `?AREA` (the program no longer fits in RAM).
+`GOSUB`) and `?AREA` (the program no longer fits in RAM). A program that is
+running - even one looping on a `GOTO`, or parked in `INPUT` - stops with
+`?BREAK` when `Esc` or `Machine > Stop program` is used; the BASIC polls the
+break register once per statement and while it waits at the keyboard.
 
 ## Build and run
 
@@ -68,9 +71,9 @@ with the `storytold/egui` fork it is built on.
 
 | Area | What it does |
 | --- | --- |
-| **Menu bar** | `File`: open a program into BASIC, save the program out, quit. `Machine`: run/pause, reset, choose the RAM size. `View`: show or hide the machine panel. |
+| **Menu bar** | `File`: open a program into BASIC, save the program out, quit. `Machine`: run/pause, reset, stop the running program, choose the RAM size. `View`: show or hide the machine panel. |
 | **Machine panel** | The emulated clock, the ROM in the socket, the program file, the ROM path, and the processor registers. |
-| **VDU** | Click it to give it the keyboard focus, then type. The emulated machine receives every key as a byte. |
+| **VDU** | Click it to give it the keyboard focus, then type. The emulated machine receives every key as a byte. `Esc` stops the BASIC program that is running, as does `Machine > Stop program`. |
 | **Status bar** | Run state, program counter, RAM size, cycles run, and the last message. |
 
 ## Memory map
@@ -102,6 +105,7 @@ length), and its workspace in the I/O page's scratch RAM from `0xF020` to
 | `0xF003` | VDU keyboard: reads the next byte, 0 when none is waiting |
 | `0xF004` | VDU cursor column (read/write) |
 | `0xF005` | VDU cursor row (read/write) |
+| `0xF006` | VDU break: the host sets it to stop the running program, and reading it clears it |
 | `0xF010` | Program store command: 1 save, 2 load, 3 end |
 | `0xF011` | Program store data |
 | `0xF012` | Program store status: bit 0 ready, bit 1 end of file, bit 2 error |

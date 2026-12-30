@@ -186,6 +186,8 @@ impl eframe::App for App {
         let mut chosen_clock: Option<u32> = None;
         let mut load_rom = false;
         let mut builtin_rom = false;
+        let mut stop_program = false;
+        let mut vdu_actions = vdu_view::VduActions::default();
 
         let ram_kb = self.store.get().machine.ram_kb;
 
@@ -220,6 +222,10 @@ impl eframe::App for App {
                     }
                     if ui.button("Reset").clicked() {
                         reset = true;
+                        ui.close();
+                    }
+                    if ui.button("Stop program (Esc)").clicked() {
+                        stop_program = true;
                         ui.close();
                     }
                     ui.separator();
@@ -271,8 +277,15 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ui, |ui| {
             let machine = self.session.machine_mut();
             let (screen, keyboard) = machine.screen_and_keyboard_mut();
-            vdu_view::show(ui, screen, keyboard);
+            vdu_actions = vdu_view::show(ui, screen, keyboard);
         });
+        if vdu_actions.stop_program {
+            stop_program = true;
+        }
+        if stop_program {
+            self.session.machine_mut().request_break();
+            self.session.set_message("stopping the running program");
+        }
 
         if load_rom {
             let path = PathBuf::from(self.rom_path_edit.clone());

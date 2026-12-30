@@ -13,10 +13,21 @@ const INK: Color32 = Color32::from_rgb(0x7D, 0xF0, 0x7D);
 const GLASS: Color32 = Color32::from_rgb(0x0B, 0x10, 0x0B);
 /// How much of a cell the glyph may fill.
 const GLYPH_FILL: f32 = 0.86;
+/// The glyphs are drawn at a fraction of the room a cell has. Half size leaves
+/// the 64-column screen the breathing room the original terminal had.
+const GLYPH_SCALE: f32 = 0.5;
 
-/// Paint `screen` in the space `ui` has left, and feed any keys typed while it
-/// has focus into `keyboard`.
-pub fn show(ui: &mut Ui, screen: &Screen, keyboard: &mut KeyboardBuffer) {
+/// What the operator asked for with the VDU in focus.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct VduActions {
+    /// Escape was pressed: stop the program the emulated machine is running.
+    pub stop_program: bool,
+}
+
+/// Paint `screen` in the space `ui` has left, feed any keys typed while it has
+/// focus into `keyboard`, and report the commands that are not bytes for the
+/// machine.
+pub fn show(ui: &mut Ui, screen: &Screen, keyboard: &mut KeyboardBuffer) -> VduActions {
     let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click());
     if response.clicked() {
         response.request_focus();
@@ -33,16 +44,14 @@ pub fn show(ui: &mut Ui, screen: &Screen, keyboard: &mut KeyboardBuffer) {
     let rows = screen.rows().max(1) as f32;
     let cell_width = rect.width() / cols;
     let cell_height = rect.height() / rows;
-    let font_size = (cell_height * GLYPH_FILL).min(cell_width * 1.7).max(6.0);
+    let font_size = ((cell_height * GLYPH_FILL).min(cell_width * 1.7) * GLYPH_SCALE).max(6.0);
 
     paint_glyphs(&painter, rect, screen, cell_width, cell_height, font_size);
     if screen.cursor_visible() && response.has_focus() {
         paint_cursor(&painter, rect, screen, cell_width, cell_height);
     }
 
-    if response.has_focus() {
-        collect_keys(ui, keyboard);
-    }
+    if response.has_focus() { collect_keys(ui, keyboard) } else { VduActions::default() }
 }
 
 /// Paint every row of the screen.
@@ -64,8 +73,10 @@ fn paint_cursor(painter: &Painter, rect: Rect, screen: &Screen, cell_width: f32,
     painter.rect_filled(cell, CornerRadius::ZERO, INK.gamma_multiply(0.75));
 }
 
-/// Turn this frame's key events into bytes for the machine.
-fn collect_keys(ui: &Ui, keyboard: &mut KeyboardBuffer) {
+/// Turn this frame's key events into bytes for the machine, and report the
+/// commands that are not bytes.
+fn collect_keys(ui: &Ui, keyboard: &mut KeyboardBuffer) -> VduActions {
+    let mut actions = VduActions::default();
     let events = ui.input(|input| input.events.clone());
     for event in events {
         match event {
@@ -89,9 +100,13 @@ fn collect_keys(ui: &Ui, keyboard: &mut KeyboardBuffer) {
                 egui::Key::Tab => {
                     keyboard.push(b'\t');
                 }
+                egui::Key::Escape => {
+                    actions.stop_program = true;
+                }
                 _ => {}
             },
             _ => {}
         }
     }
+    actions
 }

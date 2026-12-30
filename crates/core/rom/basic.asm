@@ -27,6 +27,7 @@
         .equ  VDU_CONTROL,  -95       ; 0xF001  bit 0 clear screen, bit 1 home
         .equ  VDU_STATUS,   -94       ; 0xF002  bit 0 = key waiting
         .equ  VDU_KEYBOARD, -93       ; 0xF003  read the next key
+        .equ  VDU_BREAK,    -90       ; 0xF006  the host asks to stop the program
         .equ  TAPE_COMMAND, -80       ; 0xF010  1 save, 2 load, 3 end
         .equ  TAPE_DATA,    -79       ; 0xF011  program byte stream
         .equ  TAPE_STATUS,  -78       ; 0xF012  bit 0 ready, bit 1 eof, bit 2 err
@@ -186,6 +187,10 @@ msg_area:
         .byte #0D, #0A
         .text "?AREA"
         .byte #0D, #0A, 0
+msg_break:
+        .byte #0D, #0A
+        .text "?BREAK"
+        .byte #0D, #0A, 0
 
 ; ===========================================================================
 ; puts: print the NUL-terminated string at P1, leaving P1 past the NUL.
@@ -206,9 +211,19 @@ putc:   st    VDU_DATA(p2)
 
 ; ===========================================================================
 ; getc: wait for a key and return it in ACC.
+;
+; While it waits it also polls the break register, so a program parked in INPUT
+; can still be stopped from the host. A break requested while no program is
+; running (LINEMODE is zero) is taken and ignored.
 ; ===========================================================================
 getc:   ld    VDU_STATUS(p2)
+        jnz   getc_ready
+        ld    VDU_BREAK(p2)
         jz    getc
+        ld    LINEMODE(p2)
+        jnz   bas_break
+        jmp   getc
+getc_ready:
         ld    VDU_KEYBOARD(p2)
         ret
 
@@ -1581,6 +1596,10 @@ ac_true:
 execute_statements:
         savep3 SAVE2
 es_loop:
+        ; polled once per statement, so a loop that never reads the keyboard
+        ; can still be stopped from the host
+        ld    VDU_BREAK(p2)
+        jnz   bas_break
         call  skip_spaces
         ld    0(p1)
         jz    es_line_done
@@ -2464,4 +2483,12 @@ bas_error:
         call  puts
         ldi   0
         st    LINEMODE(p2)
+        jmp   ready
+
+; --- the host asked for the running program to stop ------------------------
+bas_break:
+        ldi   0
+        st    LINEMODE(p2)
+        lp1   msg_break
+        call  puts
         jmp   ready
