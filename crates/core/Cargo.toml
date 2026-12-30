@@ -1,0 +1,19 @@
+[package]
+name = "scmp-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "National Semiconductor SC/MP II (INS8060) emulator core with a virtual VDU and program store"
+autotests = false
+
+[lints]
+workspace = true
+
+[dependencies]
+
+[[test]]
+name = "all"
+path = "tests/all.rs"

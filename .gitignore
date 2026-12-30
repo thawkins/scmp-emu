@@ -1,0 +1,8 @@
+/target
+**/*.rs.bk
+/.codemason
+/log
+*.rom
+*.bin
+!crates/core/rom/**/*.rom
+.DS_Store

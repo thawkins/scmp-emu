@@ -1,0 +1,27 @@
+[package]
+name = "scmp-emu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "National Semiconductor SC/MP II (INS8060) emulator desktop app"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "scmp-emu"
+path = "src/main.rs"
+
+[dependencies]
+scmp-core = { workspace = true }
+craft-atomic = { workspace = true }
+craft-quit = { workspace = true }
+craft-settings = { workspace = true }
+craft-ui = { workspace = true }
+eframe = { workspace = true }
+egui = { workspace = true }
+log = { workspace = true }
+serde = { workspace = true }
