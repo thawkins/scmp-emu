@@ -1,6 +1,6 @@
 # Project Statistics
 
-Generated at commit `7bab865` (2026-12-30), version 0.1.1.
+Generated at commit `a873c4a` (2026-12-30), version 0.1.2.
 
 ## Source size
 
@@ -43,10 +43,11 @@ Tests run with `cargo nextest`; `crates/core` uses one `all` target
 | `docs/craft-libs-usage.md` | 1,719 |
 | `docs/nibl-system-notes.md` | 797 |
 | `docs/scmp-ii-isa.md` | 192 |
+| `docs/howtos/BASIC.md` | 348 |
 | `SPEC.md` | 181 |
 | `QUICKSTART.md` | 112 |
-| `CHANGELOG.md` | 66 |
-| `STATS.md` | 73 |
+| `CHANGELOG.md` | 87 |
+| `STATS.md` | 74 |
 
 ## Dependencies
 
@@ -63,9 +64,9 @@ Tests run with `cargo nextest`; `crates/core` uses one `all` target
 
 | Metric | Value |
 | --- | ---: |
-| Commits (whole history) | 3 |
+| Commits (whole history) | 4 |
 | First commit | `424d62e` - Initial SC/MP II emulator |
-| Latest commit | `7bab865` - Halve the VDU glyphs and let a running BASIC program be stopped |
+| Latest commit | `a873c4a` - Version: 0.1.1 |
 
 ## Toolchain
 

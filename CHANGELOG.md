@@ -5,6 +5,15 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-30
+
+### Added
+
+- `docs/howtos/BASIC.md`, a manual for the built-in BASIC: all 17 keywords, the
+  operator set and its precedence (there are no built-in functions), the seven
+  error reports and every workspace limit, each taken from
+  `crates/core/rom/basic.asm`.
+
 ## [0.1.1] - 2026-12-30
 
 The first tagged release. Everything recorded under 0.1.0 below is included;
@@ -73,5 +82,6 @@ that version was never tagged.
   - egui desktop app on the storytold craft-libs: menu bar, custom-painted VDU
     taking keyboard focus, machine panel and status bar.
 
+[0.1.2]: https://github.com/thawkins/scmp-emu/releases/tag/v0.1.2
 [0.1.1]: https://github.com/thawkins/scmp-emu/releases/tag/v0.1.1
 [0.1.0]: https://github.com/thawkins/scmp-emu/releases/tag/v0.1.0
