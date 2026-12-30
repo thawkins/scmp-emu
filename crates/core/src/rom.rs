@@ -27,13 +27,13 @@ pub fn builtin_rom() -> &'static [u8] {
 mod tests {
     use super::*;
     use crate::asm::assemble;
-    use crate::config::ROM_BYTES;
+    use crate::config::MAX_ROM_BYTES;
 
     #[test]
     fn builtin_rom_assembles() {
         let output = assemble(BUILTIN_ROM_SOURCE).expect("the built-in ROM source assembles");
         assert!(!output.bytes.is_empty());
-        assert!(output.bytes.len() <= ROM_BYTES, "the ROM image must fit the 4 KiB socket");
+        assert!(output.bytes.len() <= MAX_ROM_BYTES, "the ROM image is {} bytes and must fit a ROM window", output.bytes.len());
     }
 
     #[test]

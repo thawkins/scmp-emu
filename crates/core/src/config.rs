@@ -6,10 +6,11 @@ pub const MAX_RAM_BYTES: u32 = 65_536;
 pub const MIN_RAM_BYTES: u32 = 1_024;
 /// RAM is fitted in whole 1 KiB pages.
 pub const RAM_GRANULARITY: u32 = 1_024;
-/// The ROM socket is a 4 KiB page at address zero.
-pub const ROM_BYTES: usize = 4_096;
-/// The address where RAM starts, right above the ROM socket.
-pub const RAM_BASE: u16 = ROM_BYTES as u16;
+/// The smallest ROM window: a 4 KiB page at address zero, which is what a NIBL
+/// ROM image uses, leaving RAM to start at `0x1000`.
+pub const MIN_ROM_BYTES: usize = 4_096;
+/// The largest ROM image the machine will accept.
+pub const MAX_ROM_BYTES: usize = 32_768;
 /// Every emulated machine this project knows of boots from the ROM at address zero.
 pub const RESET_VECTOR: u16 = 0x0000;
 /// Default RAM: 8 KiB, the size of the classic SC/MP II hobby machines.
@@ -25,11 +26,17 @@ pub enum RomSource {
 }
 
 /// How much RAM is fitted and which ROM is in the socket.
+///
+/// The ROM window is the smallest power of two that holds the image and is at
+/// least [`MIN_ROM_BYTES`]; RAM starts right above it. A 4 KiB image therefore
+/// leaves RAM at `0x1000` (the NIBL layout) and the 8 KiB built-in BASIC leaves
+/// RAM at `0x2000`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MachineConfig {
     ram_bytes: u32,
     rom: Vec<u8>,
     rom_source: RomSource,
+    rom_window: u32,
 }
 
 /// What went wrong when a configuration value was rejected.
@@ -39,7 +46,7 @@ pub enum ConfigError {
     RamOutOfRange(u32),
     /// The requested RAM size is not a multiple of [`RAM_GRANULARITY`].
     RamNotAPageMultiple(u32),
-    /// A ROM image was larger than the 4 KiB ROM socket.
+    /// A ROM image was larger than the largest ROM window.
     RomTooLarge(usize),
     /// A ROM image was empty.
     RomEmpty,
@@ -50,7 +57,7 @@ impl std::fmt::Display for ConfigError {
         match self {
             Self::RamOutOfRange(bytes) => write!(f, "RAM size {bytes} bytes is outside {MIN_RAM_BYTES}..={MAX_RAM_BYTES}"),
             Self::RamNotAPageMultiple(bytes) => write!(f, "RAM size {bytes} bytes is not a multiple of {RAM_GRANULARITY}"),
-            Self::RomTooLarge(len) => write!(f, "ROM image of {len} bytes does not fit the {ROM_BYTES}-byte socket"),
+            Self::RomTooLarge(len) => write!(f, "ROM image of {len} bytes does not fit the {MAX_ROM_BYTES}-byte ROM window"),
             Self::RomEmpty => write!(f, "ROM image is empty"),
         }
     }
@@ -59,18 +66,20 @@ impl std::fmt::Display for ConfigError {
 impl std::error::Error for ConfigError {}
 
 impl MachineConfig {
-    /// The default machine: 8 KiB of RAM and the built-in BASIC ROM.
+    /// A machine with `ram_bytes` of RAM and `rom` in the socket.
     pub fn new(ram_bytes: u32, rom: impl Into<Vec<u8>>) -> Result<Self, ConfigError> {
         validate_ram(ram_bytes)?;
         let rom = rom.into();
         validate_rom(&rom)?;
-        Ok(Self { ram_bytes, rom, rom_source: RomSource::BuiltIn })
+        let rom_window = rom_window_for(&rom);
+        Ok(Self { ram_bytes, rom, rom_source: RomSource::BuiltIn, rom_window })
     }
 
     /// Replace the ROM image, e.g. with a NIBL image the operator supplied.
     pub fn with_rom(mut self, rom: impl Into<Vec<u8>>, source: RomSource) -> Result<Self, ConfigError> {
         let rom = rom.into();
         validate_rom(&rom)?;
+        self.rom_window = rom_window_for(&rom);
         self.rom = rom;
         self.rom_source = source;
         Ok(self)
@@ -81,7 +90,18 @@ impl MachineConfig {
         self.ram_bytes
     }
 
-    /// The ROM image, at most [`ROM_BYTES`] long.
+    /// The size of the ROM window, in bytes: the power of two that holds the
+    /// image, and never less than [`MIN_ROM_BYTES`].
+    pub fn rom_window(&self) -> u32 {
+        self.rom_window
+    }
+
+    /// The address where RAM starts, right above the ROM window.
+    pub fn ram_base(&self) -> u16 {
+        self.rom_window as u16
+    }
+
+    /// The ROM image.
     pub fn rom(&self) -> &[u8] {
         &self.rom
     }
@@ -93,18 +113,23 @@ impl MachineConfig {
 
     /// The highest address backed by RAM, exclusive.
     ///
-    /// RAM is fitted from [`RAM_BASE`] upward and stops at the top of the
-    /// address space; any part that falls in the I/O page is decoded as I/O
-    /// rather than RAM.
+    /// RAM is fitted from [`MachineConfig::ram_base`] upward and stops at the
+    /// top of the address space; any part that falls in the I/O page is decoded
+    /// as I/O rather than RAM.
     pub fn ram_end(&self) -> u32 {
-        (RAM_BASE as u32).saturating_add(self.ram_bytes).min(MAX_RAM_BYTES)
+        self.rom_window.saturating_add(self.ram_bytes).min(u32::from(u16::MAX) + 1)
     }
 }
 
 impl Default for MachineConfig {
     fn default() -> Self {
-        Self { ram_bytes: DEFAULT_RAM_BYTES, rom: Vec::new(), rom_source: RomSource::BuiltIn }
+        Self { ram_bytes: DEFAULT_RAM_BYTES, rom: Vec::new(), rom_source: RomSource::BuiltIn, rom_window: MIN_ROM_BYTES as u32 }
     }
+}
+
+/// The smallest power of two that holds `rom`, and never less than the minimum socket.
+fn rom_window_for(rom: &[u8]) -> u32 {
+    (rom.len().max(MIN_ROM_BYTES) as u32).next_power_of_two()
 }
 
 fn validate_ram(ram_bytes: u32) -> Result<(), ConfigError> {
@@ -121,7 +146,7 @@ fn validate_rom(rom: &[u8]) -> Result<(), ConfigError> {
     if rom.is_empty() {
         return Err(ConfigError::RomEmpty);
     }
-    if rom.len() > ROM_BYTES {
+    if rom.len() > MAX_ROM_BYTES {
         return Err(ConfigError::RomTooLarge(rom.len()));
     }
     Ok(())
@@ -154,14 +179,24 @@ mod tests {
     }
 
     #[test]
-    fn a_rom_image_must_fit_the_socket_and_not_be_empty() {
+    fn a_rom_image_must_fit_the_largest_window_and_not_be_empty() {
         assert_eq!(MachineConfig::new(4_096, Vec::new()), Err(ConfigError::RomEmpty));
-        assert_eq!(MachineConfig::new(4_096, vec![0u8; ROM_BYTES + 1]), Err(ConfigError::RomTooLarge(ROM_BYTES + 1)));
+        assert_eq!(MachineConfig::new(4_096, vec![0u8; MAX_ROM_BYTES + 1]), Err(ConfigError::RomTooLarge(MAX_ROM_BYTES + 1)));
+    }
+
+    #[test]
+    fn the_rom_window_follows_the_image_so_ram_starts_above_it() {
+        let small = MachineConfig::new(4_096, vec![0u8; 2_562]).expect("a NIBL-sized image");
+        assert_eq!(small.rom_window(), 4_096);
+        assert_eq!(small.ram_base(), 0x1000, "a 4 KiB image leaves RAM at the NIBL page 1");
+        let large = MachineConfig::new(4_096, vec![0u8; 4_686]).expect("the built-in BASIC");
+        assert_eq!(large.rom_window(), 8_192);
+        assert_eq!(large.ram_base(), 0x2000);
     }
 
     #[test]
     fn ram_never_reaches_past_the_top_of_the_address_space() {
         let config = MachineConfig::new(MAX_RAM_BYTES, vec![0u8; 16]).expect("64 KiB is valid");
-        assert_eq!(config.ram_end(), MAX_RAM_BYTES);
+        assert_eq!(config.ram_end(), MAX_RAM_BYTES, "RAM stops at the top of the 16-bit address space");
     }
 }

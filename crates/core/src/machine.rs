@@ -31,7 +31,7 @@
 
 use std::collections::VecDeque;
 
-use crate::config::{MachineConfig, RAM_BASE, ROM_BYTES};
+use crate::config::MachineConfig;
 use crate::cpu::{Bus, Cpu, FLAG_OUTPUTS, FLAG_SENSE_A, FLAG_SENSE_B};
 use crate::serial::SerialLine;
 use crate::tape::TapeDevice;
@@ -41,9 +41,10 @@ use crate::vdu::{KeyboardBuffer, Screen};
 pub const IO_PAGE: u16 = 0xF000;
 /// The last address of the I/O page.
 pub const IO_PAGE_END: u16 = 0xF0FF;
-/// The device registers occupy the first sixteen bytes of the I/O page; the
-/// rest of the page is scratch RAM that stays present whatever the RAM size is.
-pub const IO_REGISTER_BYTES: u16 = 0x0010;
+/// The device registers occupy the first 32 bytes of the I/O page (the VDU at
+/// `0xF000` and the program store at `0xF010`); the rest of the page is scratch
+/// RAM that stays present whatever the RAM size is.
+pub const IO_REGISTER_BYTES: u16 = 0x0020;
 /// VDU data register: write a character to the terminal.
 pub const VDU_DATA: u16 = 0xF000;
 /// VDU control register: bit 0 clears the screen, bit 1 homes the cursor.
@@ -77,7 +78,9 @@ const KEYBOARD_LIMIT: usize = 512;
 #[derive(Debug)]
 pub struct MachineBus {
     rom: Vec<u8>,
+    rom_window: u32,
     ram: Vec<u8>,
+    ram_base: u32,
     ram_end: u32,
     screen: Screen,
     keyboard: KeyboardBuffer,
@@ -91,11 +94,14 @@ pub struct MachineBus {
 impl MachineBus {
     /// Build the address space described by `config`.
     pub fn new(config: &MachineConfig) -> Self {
+        let ram_base = u32::from(config.ram_base());
         let ram_end = config.ram_end();
-        let ram_len = ram_end.saturating_sub(u32::from(RAM_BASE)) as usize;
+        let ram_len = ram_end.saturating_sub(ram_base) as usize;
         Self {
             rom: config.rom().to_vec(),
+            rom_window: config.rom_window(),
             ram: vec![0; ram_len],
+            ram_base,
             ram_end,
             screen: Screen::standard(),
             keyboard: KeyboardBuffer::with_limit(KEYBOARD_LIMIT),
@@ -155,7 +161,12 @@ impl MachineBus {
     /// Whether `addr` is backed by RAM (the I/O page wins where they overlap).
     fn is_ram(&self, addr: u16) -> bool {
         let addr = u32::from(addr);
-        addr >= u32::from(RAM_BASE) && addr < self.ram_end && !Self::is_io(addr as u16)
+        addr >= self.ram_base && addr < self.ram_end && !Self::is_io(addr as u16)
+    }
+
+    /// Whether `addr` is inside the ROM window.
+    fn is_rom(&self, addr: u16) -> bool {
+        u32::from(addr) < self.rom_window
     }
 
     /// Whether `addr` is one of the sixteen device registers rather than the
@@ -220,20 +231,20 @@ impl MachineBus {
 
 impl Bus for MachineBus {
     fn read(&mut self, addr: u16) -> u8 {
-        if addr < ROM_BYTES as u16 {
+        if self.is_rom(addr) {
             return self.rom.get(usize::from(addr)).copied().unwrap_or(OPEN_BUS);
         }
         if Self::is_io(addr) {
             return self.read_io(addr);
         }
         if self.is_ram(addr) {
-            return self.ram[(u32::from(addr) - u32::from(RAM_BASE)) as usize];
+            return self.ram[(u32::from(addr) - self.ram_base) as usize];
         }
         OPEN_BUS
     }
 
     fn write(&mut self, addr: u16, value: u8) {
-        if addr < ROM_BYTES as u16 {
+        if self.is_rom(addr) {
             return;
         }
         if Self::is_io(addr) {
@@ -241,7 +252,7 @@ impl Bus for MachineBus {
             return;
         }
         if self.is_ram(addr) {
-            self.ram[(u32::from(addr) - u32::from(RAM_BASE)) as usize] = value;
+            self.ram[(u32::from(addr) - self.ram_base) as usize] = value;
         }
     }
 
@@ -370,7 +381,7 @@ impl Machine {
     /// Read one byte of memory for a debugger: RAM and ROM only, no device
     /// side effects.
     pub fn peek(&self, addr: u16) -> u8 {
-        if addr < ROM_BYTES as u16 {
+        if self.bus.is_rom(addr) {
             return self.bus.rom.get(usize::from(addr)).copied().unwrap_or(OPEN_BUS);
         }
         if MachineBus::is_io(addr) {
@@ -380,7 +391,7 @@ impl Machine {
             return self.bus.io_scratch[usize::from(addr - IO_PAGE)];
         }
         if self.bus.is_ram(addr) {
-            return self.bus.ram[(u32::from(addr) - u32::from(RAM_BASE)) as usize];
+            return self.bus.ram[(u32::from(addr) - self.bus.ram_base) as usize];
         }
         OPEN_BUS
     }
@@ -392,7 +403,7 @@ impl Machine {
             return;
         }
         if self.bus.is_ram(addr) {
-            self.bus.ram[(u32::from(addr) - u32::from(RAM_BASE)) as usize] = value;
+            self.bus.ram[(u32::from(addr) - self.bus.ram_base) as usize] = value;
         }
     }
 
@@ -454,7 +465,7 @@ mod tests {
     #[test]
     fn sixty_four_kilobytes_configuration_fills_the_address_space() {
         let machine = machine_with(&[0x08], 65_536);
-        assert_eq!(machine.ram_bytes(), 0x1_0000 - ROM_BYTES);
+        assert_eq!(machine.ram_bytes(), 0x1_0000 - 4_096, "RAM fills everything above a 4 KiB ROM window");
     }
 
     #[test]

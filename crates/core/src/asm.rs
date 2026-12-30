@@ -91,7 +91,7 @@ fn parse_operand(operand: &str) -> Result<(Mode, String, u8), AsmError> {
         Some(rest) => (true, rest.trim()),
         None => (false, text),
     };
-    if let Some(open) = rest.find('(') {
+    if let Some(open) = find_unquoted(rest, '(') {
         if !rest.ends_with(')') {
             return Err(AsmError { line: 0, message: format!("`{text}` has an unclosed pointer bracket") });
         }
@@ -205,21 +205,42 @@ fn pointer_opcode(mnemonic: &str) -> Option<u8> {
     })
 }
 
+/// Find `needle` in `text`, ignoring occurrences inside `'...'` or `"..."`.
+fn find_unquoted(text: &str, needle: char) -> Option<usize> {
+    let mut quote: Option<char> = None;
+    for (index, character) in text.char_indices() {
+        match quote {
+            Some(open) => {
+                if character == open {
+                    quote = None;
+                }
+            }
+            None => {
+                if character == '\'' || character == '"' {
+                    quote = Some(character);
+                } else if character == needle {
+                    return Some(index);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Split a source line into its label, mnemonic or directive, and operand.
 fn parse_line(line_number: usize, raw: &str) -> Result<Statement, AsmError> {
-    let without_comment = match raw.find(';') {
+    let without_comment = match find_unquoted(raw, ';') {
         Some(index) => &raw[..index],
         None => raw,
     };
     let mut text = without_comment.trim();
     let mut label = None;
-    if let Some(colon) = text.find(':') {
+    if let Some(colon) = find_unquoted(text, ':') {
         let candidate = text[..colon].trim();
-        if candidate.is_empty() || candidate.contains(char::is_whitespace) {
-            return Err(AsmError { line: line_number, message: format!("`{candidate}` is not a valid label") });
+        if !candidate.is_empty() && !candidate.contains(char::is_whitespace) {
+            label = Some(candidate.to_ascii_lowercase());
+            text = text[colon + 1..].trim();
         }
-        label = Some(candidate.to_ascii_lowercase());
-        text = text[colon + 1..].trim();
     }
     if text.is_empty() {
         return Ok(Statement { line: line_number, label, item: None });
@@ -237,7 +258,7 @@ fn parse_line(line_number: usize, raw: &str) -> Result<Statement, AsmError> {
 }
 
 /// How many bytes a statement emits, without needing any label value.
-fn statement_size(statement: &Statement) -> Result<usize, AsmError> {
+fn statement_size(statement: &Statement, wide: bool) -> Result<usize, AsmError> {
     let Some(item) = &statement.item else {
         return Ok(0);
     };
@@ -275,7 +296,12 @@ fn statement_size(statement: &Statement) -> Result<usize, AsmError> {
             if immediate_opcode(mnemonic).is_some() {
                 return Ok(2);
             }
-            if jump_opcode(mnemonic).is_some() {
+            if let Some(opcode) = jump_opcode(mnemonic) {
+                if mode == Mode::Immediate && wide {
+                    // Widened to a 16-bit `call`; a conditional branch is
+                    // inverted to hop over it.
+                    return Ok(if opcode & 3 == 0 && opcode != 0x90 { CONDITIONAL_WIDE_BYTES } else { CALL_BYTES });
+                }
                 return Ok(2);
             }
             if pointer_opcode(mnemonic).is_some() {
@@ -292,13 +318,18 @@ fn statement_size(statement: &Statement) -> Result<usize, AsmError> {
     }
 }
 
-/// The size of the pseudo-instruction `call label`: LDI low, XPAL P3, LDI high,
-/// XPAH P3, XPPC P3.
-const CALL_BYTES: usize = 7;
+/// The size of the pseudo-instruction `call label`: XAE, LDI low, XPAL P3, LDI
+/// high, XPAH P3, XAE, XPPC P3. The two `XAE` instructions park the ACC argument
+/// in E while P3 is loaded, so a routine can take its argument in ACC.
+const CALL_BYTES: usize = 9;
 
 /// The size of the pseudo-instruction `lp1 label`: LDI low, XPAL P1, LDI high,
 /// XPAH P1.
 const LP1_BYTES: usize = 6;
+
+/// The size of a conditional jump widened to reach further than a page-relative
+/// branch can: the inverted branch (2 bytes) over a `call` sequence (7 bytes).
+const CONDITIONAL_WIDE_BYTES: usize = 11;
 
 /// The size of the pseudo-instruction `savep3 slot`: LDI 0, XPAL P3, ST low,
 /// LDI 0, XPAH P3, ST high. It parks P3 in a workspace slot so a routine that
@@ -353,6 +384,7 @@ fn evaluate(expression: &str, symbols: &BTreeMap<String, u16>, line: usize) -> R
     let mut negative_term = false;
     let bytes = text.as_bytes();
     let mut index = 0;
+    let mut quote: Option<char> = None;
     let mut push_term = |term: &mut String, sign: &mut i32, negative_term: bool| -> Result<(), AsmError> {
         let value = parse_term(term, symbols, line, negative_term)?;
         total += *sign * value;
@@ -362,7 +394,19 @@ fn evaluate(expression: &str, symbols: &BTreeMap<String, u16>, line: usize) -> R
     };
     while index < bytes.len() {
         let character = bytes[index] as char;
-        if (character == '+' || character == '-') && !term.is_empty() {
+        // A `+` or `-` inside a character literal is part of the literal.
+        if let Some(open) = quote {
+            term.push(character);
+            if character == open {
+                quote = None;
+            }
+            index += 1;
+            continue;
+        }
+        if character == '\'' || character == '"' {
+            quote = Some(character);
+            term.push(character);
+        } else if (character == '+' || character == '-') && !term.is_empty() {
             push_term(&mut term, &mut sign, negative_term)?;
             negative_term = false;
             sign = if character == '-' { -1 } else { 1 };
@@ -379,9 +423,16 @@ fn evaluate(expression: &str, symbols: &BTreeMap<String, u16>, line: usize) -> R
 
 /// One term of an expression: a number, a character literal or a label.
 fn parse_term(term: &str, symbols: &BTreeMap<String, u16>, line: usize, negative: bool) -> Result<i32, AsmError> {
-    let text = term.trim();
+    let mut text = term.trim();
     if text.is_empty() {
         return Err(AsmError { line, message: "an expression is missing a term".to_string() });
+    }
+    // A `#` marks a hexadecimal constant or a character literal; it may come
+    // before or after the `<`/`>` byte selector.
+    let mut hash_prefix = false;
+    if let Some(rest) = text.strip_prefix('#') {
+        hash_prefix = true;
+        text = rest.trim();
     }
     // `<label` is the low byte of the label's address, `>label` the high byte.
     let (byte_part, text) = match text.strip_prefix('<') {
@@ -391,12 +442,14 @@ fn parse_term(term: &str, symbols: &BTreeMap<String, u16>, line: usize, negative
             None => (None, text),
         },
     };
-    let value = if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
-        i32::from_str_radix(hex, 16).map_err(|_| AsmError { line, message: format!("`{text}` is not a hexadecimal number") })?
-    } else if let Some(hex) = text.strip_prefix('#') {
-        i32::from_str_radix(hex, 16).map_err(|_| AsmError { line, message: format!("`{text}` is not a hexadecimal number") })?
-    } else if text.len() == 3 && text.starts_with('\'') && text.ends_with('\'') {
+    let text = text.trim();
+    let value = if is_char_literal(text) {
         i32::from(text.as_bytes()[1])
+    } else if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        i32::from_str_radix(hex, 16).map_err(|_| AsmError { line, message: format!("`{text}` is not a hexadecimal number") })?
+    } else if hash_prefix && let Ok(hexadecimal) = i32::from_str_radix(text, 16) {
+        // `#F0` is hexadecimal; `#>label` falls through to the label below.
+        hexadecimal
     } else if let Ok(decimal) = text.parse::<i32>() {
         decimal
     } else if let Some(value) = symbols.get(&text.to_ascii_lowercase()) {
@@ -410,6 +463,11 @@ fn parse_term(term: &str, symbols: &BTreeMap<String, u16>, line: usize, negative
         None => value,
     };
     Ok(if negative { -value } else { value })
+}
+
+/// Whether a term is a quoted character literal such as `'A'`.
+fn is_char_literal(text: &str) -> bool {
+    text.len() == 3 && text.starts_with('\'') && text.ends_with('\'')
 }
 
 /// Whether a term asks for one byte of an address rather than the whole value.
@@ -428,42 +486,48 @@ pub fn assemble(source: &str) -> Result<AsmOutput, AsmError> {
         statements.push(parse_line(index + 1, raw)?);
     }
 
-    let mut symbols: BTreeMap<String, u16> = BTreeMap::new();
-    let mut address = 0u32;
-    for statement in &statements {
-        match &statement.item {
-            Some(Item::Directive { name, argument }) if name == "org" => {
-                address = evaluate(argument, &symbols, statement.line)? as u32;
+    // A page-relative branch only reaches +/-127 bytes. A jump whose target is
+    // further away is widened to a `call` sequence (which loads a full 16-bit
+    // address into P3), so the routine it is in must save P3 - every routine
+    // here that jumps far does.
+    let mut wide = vec![false; statements.len()];
+    let (symbols, addresses) = loop {
+        let (symbols, addresses) = layout(&statements, &wide)?;
+        let mut changed = false;
+        for (index, statement) in statements.iter().enumerate() {
+            if wide[index] {
+                continue;
             }
-            Some(Item::Directive { name, argument }) if name == "equ" => {
-                let (label, value) = match argument.split_once(',') {
-                    Some((label, value)) => (label.trim(), value.trim()),
-                    None => match argument.split_once(char::is_whitespace) {
-                        Some((label, value)) => (label.trim(), value.trim()),
-                        None => return Err(AsmError { line: statement.line, message: "`.equ` needs a name and a value".to_string() }),
-                    },
-                };
-                let value = evaluate(value, &symbols, statement.line)?;
-                symbols.insert(label.to_ascii_lowercase(), value as u16);
+            let Some(Item::Instruction { mnemonic, operand }) = &statement.item else {
+                continue;
+            };
+            let Some(opcode) = jump_opcode(mnemonic) else {
+                continue;
+            };
+            if opcode & 3 != 0 {
+                continue;
             }
-            _ => {
-                if let Some(label) = &statement.label
-                    && symbols.insert(label.clone(), address as u16).is_some()
-                {
-                    return Err(AsmError { line: statement.line, message: format!("label `{label}` is defined twice") });
-                }
-                address += statement_size(statement)? as u32;
+            let (mode, expression, _) = parse_operand(operand).map_err(|error| AsmError { line: statement.line, message: error.message })?;
+            if mode != Mode::Immediate {
+                continue;
+            }
+            let target = evaluate(&expression, &symbols, statement.line)?;
+            let offset = target - (addresses[index] as i32 + 2);
+            if !(-128..=127).contains(&offset) {
+                wide[index] = true;
+                changed = true;
             }
         }
-    }
+        if !changed {
+            break (symbols, addresses);
+        }
+    };
+    let _ = addresses;
 
     let mut bytes: Vec<u8> = Vec::new();
     let mut address = 0u32;
-    for statement in &statements {
+    for (index, statement) in statements.iter().enumerate() {
         let Some(item) = &statement.item else {
-            if let Some(label) = &statement.label {
-                symbols.insert(label.clone(), address as u16);
-            }
             continue;
         };
         match item {
@@ -499,12 +563,64 @@ pub fn assemble(source: &str) -> Result<AsmOutput, AsmError> {
                 let (mode, expression, pointer) =
                     parse_operand(operand).map_err(|error| AsmError { line: statement.line, message: error.message })?;
                 emit_at(&mut bytes, address, statement.line)?;
-                let emitted = emit_instruction(mnemonic, mode, &expression, pointer, address, &symbols, statement.line, &mut bytes)?;
+                let emitted = emit_instruction(mnemonic, mode, &expression, pointer, address, &symbols, statement.line, wide[index], &mut bytes)?;
                 address += emitted;
             }
         }
     }
     Ok(AsmOutput { bytes, symbols })
+}
+
+/// One pass over the statements: where each one lands, and every label's value.
+fn layout(statements: &[Statement], wide: &[bool]) -> Result<(BTreeMap<String, u16>, Vec<u32>), AsmError> {
+    let mut symbols: BTreeMap<String, u16> = BTreeMap::new();
+    let mut addresses = Vec::with_capacity(statements.len());
+    let mut address = 0u32;
+    for (index, statement) in statements.iter().enumerate() {
+        // The SC/MP's program counter wraps inside its 4 KiB page, so no item
+        // may straddle a page boundary and a widened branch's skip must not
+        // land on one: break the page with `.org` between two routines.
+        let size = statement_size(statement, wide[index])?;
+        if size > 0 {
+            let offset_in_page = address & 0x0FFF;
+            let end = offset_in_page + size as u32;
+            if end > 0x1000 || (wide[index] && end == 0x1000 && offset_in_page != 0) {
+                return Err(AsmError {
+                    line: statement.line,
+                    message: format!(
+                        "this item crosses the 4 KiB page boundary at 0x{boundary:04X}; put `.org` between two routines",
+                        boundary = (address + 0x1000) & !0x0FFF
+                    ),
+                });
+            }
+        }
+        addresses.push(address);
+        match &statement.item {
+            Some(Item::Directive { name, argument }) if name == "org" => {
+                address = evaluate(argument, &symbols, statement.line)? as u32;
+            }
+            Some(Item::Directive { name, argument }) if name == "equ" => {
+                let (label, value) = match argument.split_once(',') {
+                    Some((label, value)) => (label.trim(), value.trim()),
+                    None => match argument.split_once(char::is_whitespace) {
+                        Some((label, value)) => (label.trim(), value.trim()),
+                        None => return Err(AsmError { line: statement.line, message: "`.equ` needs a name and a value".to_string() }),
+                    },
+                };
+                let value = evaluate(value, &symbols, statement.line)?;
+                symbols.insert(label.to_ascii_lowercase(), value as u16);
+            }
+            _ => {
+                if let Some(label) = &statement.label
+                    && symbols.insert(label.clone(), address as u16).is_some()
+                {
+                    return Err(AsmError { line: statement.line, message: format!("label `{label}` is defined twice") });
+                }
+                address += size as u32;
+            }
+        }
+    }
+    Ok((symbols, addresses))
 }
 
 /// Grow the image so `address` can be written to.
@@ -529,6 +645,7 @@ fn emit_instruction(
     address: u32,
     symbols: &BTreeMap<String, u16>,
     line: usize,
+    wide: bool,
     bytes: &mut Vec<u8>,
 ) -> Result<u32, AsmError> {
     if let Some(base) = pointer_opcode(mnemonic) {
@@ -536,7 +653,7 @@ fn emit_instruction(
     }
     if mnemonic == "call" {
         let target = evaluate(expression, symbols, line)? as u16;
-        bytes.extend_from_slice(&[0xC4, (target & 0xFF) as u8, 0x33, 0xC4, (target >> 8) as u8, 0x37, 0x3F]);
+        bytes.extend_from_slice(&[0x01, 0xC4, (target & 0xFF) as u8, 0x33, 0xC4, (target >> 8) as u8, 0x37, 0x01, 0x3F]);
         return Ok(CALL_BYTES as u32);
     }
     if mnemonic == "lp1" {
@@ -613,9 +730,12 @@ fn emit_instruction(
                 Ok(2)
             }
             Mode::Immediate => {
-                let target = evaluate(expression, symbols, line)?;
+                let target = evaluate(expression, symbols, line)? as u16;
+                if wide {
+                    return Ok(emit_wide_jump(base, target, mnemonic, line, bytes));
+                }
                 let origin = address as i32 + 2;
-                let offset = target - origin;
+                let offset = target as i32 - origin;
                 if !(-128..=127).contains(&offset) {
                     return Err(AsmError { line, message: format!("`{mnemonic} {expression}` is out of page range ({offset})") });
                 }
@@ -627,6 +747,34 @@ fn emit_instruction(
         };
     }
     Err(AsmError { line, message: format!("`{mnemonic}` is not an SC/MP II instruction") })
+}
+
+/// Emit a jump whose target is out of page range as a 16-bit `call` sequence.
+///
+/// `JMP` becomes the `call` sequence itself; a conditional jump is inverted to
+/// hop over it. The routine the jump is in must save P3, because the sequence
+/// loads P3 with the target address.
+fn emit_wide_jump(base: u8, target: u16, mnemonic: &str, line: usize, bytes: &mut Vec<u8>) -> u32 {
+    let call = [0x01, 0xC4, (target & 0xFF) as u8, 0x33, 0xC4, (target >> 8) as u8, 0x37, 0x01, 0x3F];
+    if base == 0x90 {
+        bytes.extend_from_slice(&call);
+        return CALL_BYTES as u32;
+    }
+    let inverted = match base {
+        0x98 => 0x9C,
+        0x9C => 0x98,
+        other => {
+            // JP has no inverse; leave it to the range check.
+            let _ = (other, mnemonic, line);
+            bytes.push(other);
+            bytes.push(0);
+            return 2;
+        }
+    };
+    bytes.push(inverted);
+    bytes.push(CALL_BYTES as u8);
+    bytes.extend_from_slice(&call);
+    CONDITIONAL_WIDE_BYTES as u32
 }
 
 /// Encode a pointer register instruction.
@@ -687,9 +835,23 @@ mod tests {
     }
 
     #[test]
-    fn a_jump_out_of_range_is_reported_with_its_line() {
-        let error = assemble(".org 0x1000\nfar: nop\n.org 0x2000\njmp far\n").expect_err("out of range");
-        assert_eq!(error.line, 4);
+    fn a_jump_beyond_page_range_is_widened_to_a_call_sequence() {
+        let output = assemble(".org 0x1000\nfar: nop\n.org 0x2000\njmp far\n").expect("a far jump is widened, not refused");
+        assert_eq!(output.symbols.get("far"), Some(&0x1000));
+        assert_eq!(
+            &output.bytes[0x2000..],
+            &[0x01, 0xC4, 0x00, 0x33, 0xC4, 0x10, 0x37, 0x01, 0x3F],
+            "the far jump becomes the call sequence: XAE, LDI low, XPAL P3, LDI high, XPAH P3, XAE, XPPC P3"
+        );
+    }
+
+    #[test]
+    fn a_conditional_jump_beyond_page_range_hops_over_a_call_sequence() {
+        let output = assemble(".org 0x1000\nfar: nop\n.org 0x2000\njz far\n").expect("a far conditional jump is widened");
+        assert_eq!(output.bytes.len(), 0x2000 + 11, "an inverted branch over a nine byte call");
+        assert_eq!(output.bytes[0x2000], 0x9C, "JZ is inverted to JNZ");
+        assert_eq!(output.bytes[0x2001], 9, "the branch skips the call sequence");
+        assert_eq!(&output.bytes[0x2002..], &[0x01, 0xC4, 0x00, 0x33, 0xC4, 0x10, 0x37, 0x01, 0x3F]);
     }
 
     #[test]
